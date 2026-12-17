@@ -30,6 +30,22 @@ canvas { display: block; touch-action: none; }
 #energyBox { margin-top: 12px; }
 .energy i { background: #ffc857; }
 
+#notice {
+  position: absolute;
+  bottom: 64px;
+  left: 50%;
+  width: max-content;
+  max-width: calc(100% - 32px);
+  transform: translateX(-50%);
+  padding: 10px 16px;
+  border: 1px solid #4f8a74;
+  border-radius: 10px;
+  background: #0d2a2be6;
+  font-size: 15px;
+  word-break: keep-all;
+}
+#notice b { color: #b6ee95; margin-right: 6px; }
+
 #overlay {
   position: fixed;
   inset: 0;

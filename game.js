@@ -56,6 +56,28 @@ const STAGES = [
     detail: '가까운 먹이를 끌어당겨요.\n이제 얼마나 커질 수 있는지 도전해 보세요.',
   },
 ];
+// 특별한 생물. stage: 이 단계부터 나옴, chance: 나올 확률, size: 내 크기의 몇 배인지, growth: 먹었을 때 성장 배수
+const SPECIES = {
+  cyano: {
+    name: '남세균', text: '도망가지 않고, 먹으면 가속 에너지가 차요',
+    stage: 0, chance: 0.16, size: [0.4, 0.75], growth: 0.6, color: [64, 190, 170],
+  },
+  paramecium: {
+    name: '짚신벌레', text: '아주 빠르지만, 잡으면 성장 효과가 두 배예요',
+    stage: 1, chance: 0.12, size: [0.5, 0.8], growth: 2, color: [170, 205, 235],
+  },
+  volvox: {
+    name: '볼복스', text: '먹으면 작은 세포들이 흩어져 나와요',
+    stage: 3, chance: 0.12, size: [0.6, 0.85], growth: 0.5, color: [120, 205, 90],
+  },
+  amoeba: {
+    name: '아메바', text: '느리지만 팔을 뻗어 잡아요. 번쩍이면 옆으로 피하세요',
+    stage: 2, chance: 0.28, size: [1.25, 1.8], growth: 1, color: [205, 175, 215], predator: true,
+  },
+};
+const MAX_AMOEBAS = 3;
+const ARM_TIME = 0.8, ARM_LENGTH = 190;   // 아메바가 팔을 뻗는 시간(초)과 길이
+
 // 진화할 때 무작위로 3개가 나오고 하나를 고른다
 const ABILITIES = {
   poison: { name: '독', text: '가까이 온 천적이 느려져요' },
@@ -363,21 +385,50 @@ function hard(key) {
 }
 
 // ───────── 생성 ─────────
+function pickSpecies(big) {
+  for (const [id, s] of Object.entries(SPECIES)) {
+    if (Boolean(s.predator) === big && player.stage >= s.stage && Math.random() < s.chance) {
+      if (id === 'amoeba' && creatures.filter((c) => c.species === id).length >= MAX_AMOEBAS) continue;
+      return id;
+    }
+  }
+  return null;
+}
+
+const speciesName = (c) => (c.species ? SPECIES[c.species].name : STAGES[stageOf(c.r)].name);
+const creatureColor = (c) => (c.species ? SPECIES[c.species].color : STAGES[stageOf(c.r)].color);
+
+// 볼복스가 터지면 나오는 작은 세포들
+function scatter(c) {
+  const start = rand(0, TAU);
+  for (let i = 0; i < 5; i++) {
+    const a = start + i / 5 * TAU;
+    creatures.push({
+      x: c.x + Math.cos(a) * c.r * 0.5, y: c.y + Math.sin(a) * c.r * 0.5, r: c.r * 0.4,
+      vx: 0, vy: 0, heading: a, wander: a, seed: rand(0, 100), pace: 1,
+      windup: 0, lunge: 0, rest: 0, combo: false, species: null, arm: 0, armAngle: 0, fresh: 0.5,
+    });
+  }
+}
+
 function spawnCreature(starting) {
   const predators = creatures.filter((c) => c.r > player.r).length;
   const big = !starting && predators < Math.round(hard('predators')) && Math.random() < hard('chance');
+  const species = pickSpecies(big);
+  const size = species ? SPECIES[species].size : big ? [1.25, 1.9] : [0.42, 0.85];
   const angle = rand(0, TAU);
   const dist = viewRadius() * (starting ? rand(0.3, 1.5) : rand(1.15, 1.7));
   creatures.push({
     x: player.x + Math.cos(angle) * dist,
     y: player.y + Math.sin(angle) * dist,
-    r: player.r * (big ? rand(1.25, 1.9) : rand(0.42, 0.85)),
+    r: player.r * rand(...size),
     vx: 0, vy: 0,
     heading: rand(0, TAU),
     wander: rand(0, TAU),
     seed: rand(0, 100),
     pace: rand(0.85, 1.1),
     windup: 0, lunge: 0, rest: rand(0, 2), combo: false,
+    species, arm: 0, armAngle: 0, fresh: 0,
   });
 }
 
@@ -454,6 +505,39 @@ function dash() {
   burst(player.x, player.y, player.r * 0.7, [200, 240, 230], 8);
 }
 
+// 공격을 받는다. 막지 못해서 게임이 끝나면 true
+function takeHit(c, ox, oy, d) {
+  const p = player, unit = 1 / scale;
+  const wall = has('wall') && p.wallTimer <= 0;
+  if (!wall && p.cells <= 0) {
+    gameOver(c);
+    return true;
+  }
+  if (wall) {
+    p.wallTimer = WALL_COOLDOWN;
+  } else {
+    p.cells--;
+    p.cellTimer = 0;
+  }
+  p.safe = 1.6;
+  sound.shield();
+  p.vx = ox / d * 700 * unit;
+  p.vy = oy / d * 700 * unit;
+  burst(p.x, p.y, p.r, STAGES[3].color, 14);
+  return false;
+}
+
+const armLength = (c) => ARM_LENGTH / scale * Math.sin(Math.PI * (1 - c.arm / ARM_TIME));
+
+// 아메바의 팔이 나에게 닿았는지
+function armHits(c) {
+  if (c.arm <= 0) return false;
+  const dx = player.x - c.x, dy = player.y - c.y;
+  const ax = Math.cos(c.armAngle), ay = Math.sin(c.armAngle);
+  const along = Math.max(0, Math.min(c.r + armLength(c), dx * ax + dy * ay));
+  return Math.hypot(dx - ax * along, dy - ay * along) < player.r * 0.9 + c.r * 0.16;
+}
+
 function grow(area) {
   // 마지막 단계에서는 커질수록 성장이 느려진다
   const last = STAGES[STAGES.length - 1].radius;
@@ -464,6 +548,8 @@ function grow(area) {
 function update(dt) {
   const p = player;
   const unit = 1 / scale;   // 화면에서 느끼는 속도를 일정하게 유지
+
+  noticeTimer = Math.max(0, noticeTimer - dt);
 
   // 내 움직임
   p.spore = Math.max(0, p.spore - dt);
@@ -531,7 +617,17 @@ function update(dt) {
     let want = c.wander, v = 55;
     let agility = 3.5;
     c.rest = Math.max(0, c.rest - dt);
-    if (c.lunge > 0) {
+    const amoeba = c.species === 'amoeba';
+    if (c.fresh > 0) {
+      // 볼복스에서 막 튀어나온 세포
+      c.fresh -= dt;
+      want = c.heading;
+      v = 300;
+    } else if (c.arm > 0) {
+      c.arm = Math.max(0, c.arm - dt);
+      want = c.armAngle;
+      v = 0;
+    } else if (c.lunge > 0) {
       // 덮치는 중에는 방향을 바꾸지 못하므로 옆으로 피할 수 있다
       c.lunge -= dt;
       if (c.lunge <= 0 && !c.combo && danger && p.safe <= 0 && Math.random() < hard('combo')) {
@@ -546,18 +642,37 @@ function update(dt) {
       want = Math.atan2(oy, ox);
       v = 30;
       agility = 8;
-      if (c.windup <= 0) { c.lunge = 0.5; c.rest = hard('rest') * rand(0.8, 1.2); }
+      if (c.windup <= 0) {
+        c.rest = hard('rest') * rand(0.8, 1.2);
+        if (amoeba) {
+          c.arm = ARM_TIME;
+          c.armAngle = want;
+        } else {
+          c.lunge = 0.5;
+        }
+      }
     } else if (danger && gap < hard('sight') * unit && p.safe <= 0) {
       want = Math.atan2(oy, ox);
-      v = hard('speed');
-      if (gap < 130 * unit && c.rest <= 0) {
+      v = hard('speed') * (amoeba ? 0.55 : 1);
+      if (gap < (amoeba ? 160 : 130) * unit && c.rest <= 0) {
         c.windup = hard('windup') + (has('eyespot') ? 0.3 : 0);
         c.combo = false;
         sound.warn(-ox * scale / (W / 2));
       }
-    } else if (edible && gap < 130 * unit) {
+    } else if (c.species === 'cyano') {
+      v = 14;
+    } else if (c.species === 'volvox') {
+      v = 40;
+    } else if (edible && gap < (c.species === 'paramecium' ? 190 : 130) * unit) {
       want = Math.atan2(-oy, -ox);
       v = SETTINGS.preySpeed + p.stage * 8;
+      if (amoeba) v *= 0.6;
+      if (c.species === 'paramecium') {
+        // 지그재그로 도망간다
+        want += Math.sin(time * 7 + c.seed) * 0.7;
+        v = 235;
+        agility = 7;
+      }
       c.wander = want;
     }
     if (danger && has('poison') && gap < POISON_RANGE * unit) v *= 0.8;
@@ -572,32 +687,24 @@ function update(dt) {
       c.y += oy / d * 110 * unit * dt;
     }
 
+    noticeSpecies(c, d);
+    if (danger && p.safe <= 0 && armHits(c)) {
+      if (takeHit(c, ox, oy, d)) return;
+      continue;
+    }
     const touching = d < Math.max(p.r, c.r) + Math.min(p.r, c.r) * 0.15;
-    if (!touching) continue;
+    if (!touching || c.fresh > 0) continue;
     if (edible) {
-      grow(c.r ** 2 * SETTINGS.growth * (has('enzyme') ? 1.3 : 1));
+      const bonus = c.species ? SPECIES[c.species].growth : 1;
+      grow(c.r ** 2 * SETTINGS.growth * bonus * (has('enzyme') ? 1.3 : 1));
+      if (c.species === 'cyano') p.energy = Math.min(100, p.energy + 40);
       eaten++;
       sound.eat(c.r / p.r);
-      burst(c.x, c.y, c.r, STAGES[stageOf(c.r)].color, 10);
+      burst(c.x, c.y, c.r, creatureColor(c), 10);
       creatures.splice(i, 1);
+      if (c.species === 'volvox') scatter(c);
     } else if (danger && p.safe <= 0) {
-      const wall = has('wall') && p.wallTimer <= 0;
-      if (wall || p.cells > 0) {
-        if (wall) {
-          p.wallTimer = WALL_COOLDOWN;
-        } else {
-          p.cells--;
-          p.cellTimer = 0;
-        }
-        p.safe = 1.6;
-        sound.shield();
-        p.vx = ox / d * 700 * unit;
-        p.vy = oy / d * 700 * unit;
-        burst(p.x, p.y, p.r, STAGES[3].color, 14);
-      } else {
-        gameOver(c);
-        return;
-      }
+      if (takeHit(c, ox, oy, d)) return;
     }
   }
   while (creatures.length < SETTINGS.creatureCount) spawnCreature();
@@ -707,7 +814,7 @@ function gameOver(killer) {
   }
   showCard(
     '잡아먹혔어요',
-    `${STAGES[stageOf(killer.r)].name}에게 먹혔어요.\n크기 ${formatUm(um)} · 먹은 생물 ${eaten}마리`,
+    `${speciesName(killer)}에게 먹혔어요.\n크기 ${formatUm(um)} · 먹은 생물 ${eaten}마리`,
     record ? '최고 기록이에요!' : `최고 기록 ${formatUm(best)}`,
     '다시 하기', 700,
   );
@@ -719,7 +826,20 @@ function pause() {
   showCard('일시정지', '잠깐 쉬어가요.', '', '계속하기');
 }
 
+// 새로운 생물을 처음 만나면 이름과 특징을 알려준다
+const met = new Set();
+let noticeTimer = 0;
+function noticeSpecies(c, d) {
+  if (!c.species || met.has(c.species) || noticeTimer > 0 || d * scale > Math.min(W, H) * 0.45) return;
+  met.add(c.species);
+  noticeTimer = 5;
+  const name = document.createElement('b');
+  name.textContent = SPECIES[c.species].name;
+  $('notice').replaceChildren(name, ' ' + SPECIES[c.species].text);
+}
+
 function updateHud() {
+  $('notice').hidden = noticeTimer <= 0 || state !== 'play';
   const p = player, next = STAGES[p.stage + 1];
   $('stageName').textContent = STAGES[p.stage].name;
   const from = STAGES[p.stage].radius;
@@ -876,6 +996,118 @@ function drawBackground() {
   }
 }
 
+const OUTLINE = { prey: '#9fe07a', danger: '#ff6b5e', even: '#c9d3cf' };
+
+function drawSpecies(c, kind) {
+  const r = c.r, color = SPECIES[c.species].color, line = 1 / scale;
+  ctx.save();
+  ctx.translate(c.x, c.y);
+  ctx.lineCap = 'round';
+  ctx.strokeStyle = OUTLINE[kind];
+  ctx.lineWidth = 2.5 * line;
+
+  if (c.species === 'cyano') {
+    // 구슬처럼 이어진 세포
+    ctx.rotate(c.heading);
+    for (let i = -2; i <= 2; i++) {
+      disc(i * r * 0.42, Math.sin(time * 1.5 + i + c.seed) * r * 0.12, r * 0.3);
+      ctx.fillStyle = rgba(color, i === 1 ? 0.95 : 0.6);
+      ctx.fill();
+      ctx.stroke();
+    }
+  }
+
+  if (c.species === 'paramecium') {
+    ctx.rotate(c.heading);
+    // 몸을 둘러싼 섬모
+    ctx.strokeStyle = rgba(color, 0.8);
+    ctx.lineWidth = 1.5 * line;
+    ctx.beginPath();
+    for (let i = 0; i < 30; i++) {
+      const a = i / 30 * TAU, wave = Math.sin(time * 16 + i * 0.9) * 0.1;
+      ctx.moveTo(Math.cos(a) * r * 1.2, Math.sin(a) * r * 0.58);
+      ctx.lineTo(Math.cos(a + wave) * r * 1.4, Math.sin(a + wave) * r * 0.78);
+    }
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 1.2, r * 0.58, 0, 0, TAU);
+    ctx.fillStyle = rgba(color, 0.45);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE[kind];
+    ctx.lineWidth = 2.5 * line;
+    ctx.stroke();
+    ctx.fillStyle = 'rgba(70,60,110,0.65)';
+    ctx.beginPath();
+    ctx.ellipse(0, 0, r * 0.32, r * 0.2, 0.4, 0, TAU);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    disc(r * 0.75, 0, r * 0.12);
+    ctx.fill();
+    disc(-r * 0.75, 0, r * 0.12);
+    ctx.fill();
+  }
+
+  if (c.species === 'volvox') {
+    disc(0, 0, r);
+    ctx.fillStyle = rgba(color, 0.2);
+    ctx.fill();
+    ctx.stroke();
+    // 천천히 도는 겉면의 세포와 안쪽의 딸 군체
+    for (let i = 0; i < 26; i++) {
+      const a = i * 2.4 + time * 0.4, q = Math.sqrt((i + 0.5) / 26) * r * 0.93;
+      disc(Math.cos(a) * q, Math.sin(a) * q, r * 0.055);
+      ctx.fillStyle = rgba(color, 0.9);
+      ctx.fill();
+    }
+    for (let i = 0; i < 5; i++) {
+      const a = i / 5 * TAU - time * 0.25 + c.seed;
+      disc(Math.cos(a) * r * 0.5, Math.sin(a) * r * 0.5, r * 0.2);
+      ctx.fillStyle = 'rgba(60,140,50,0.85)';
+      ctx.fill();
+    }
+  }
+
+  if (c.species === 'amoeba') {
+    const alert = c.windup > 0 || c.arm > 0;
+    if (c.arm > 0) {
+      const tip = c.r + armLength(c), x = Math.cos(c.armAngle) * tip, y = Math.sin(c.armAngle) * tip;
+      for (const [width, style] of [[0.42, OUTLINE[kind]], [0.34, '#b8646a']]) {
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.lineTo(x, y);
+        ctx.strokeStyle = style;
+        ctx.lineWidth = r * width;
+        ctx.stroke();
+      }
+    }
+    // 흐물흐물하게 늘어나는 몸
+    ctx.beginPath();
+    const n = kind === 'danger' ? 60 : 40;
+    for (let i = 0; i < n; i++) {
+      const a = i / n * TAU;
+      let q = r * (0.98 + 0.15 * Math.sin(a * 4 + time * 0.9 + c.seed) + 0.09 * Math.sin(a * 7 - time * 1.3 + c.seed));
+      if (kind === 'danger' && i % 2) q *= 1.09;
+      ctx.lineTo(Math.cos(a) * q, Math.sin(a) * q);
+    }
+    ctx.closePath();
+    ctx.fillStyle = alert ? 'rgba(255,90,75,0.75)' : rgba(color, 0.4);
+    ctx.fill();
+    ctx.strokeStyle = OUTLINE[kind];
+    ctx.lineWidth = 2.5 * line;
+    ctx.stroke();
+    disc(r * 0.15, -r * 0.1, r * 0.27);
+    ctx.fillStyle = 'rgba(70,40,90,0.7)';
+    ctx.fill();
+    for (let i = 0; i < 3; i++) {
+      const a = i * 2.1 + c.seed;
+      disc(Math.cos(a) * r * 0.55, Math.sin(a) * r * 0.55, r * 0.11);
+      ctx.fillStyle = 'rgba(255,255,255,0.3)';
+      ctx.fill();
+    }
+  }
+  ctx.restore();
+}
+
 function drawAbilities() {
   const p = player;
   if (has('poison')) {
@@ -919,7 +1151,8 @@ function draw() {
   creatures.sort((a, b) => a.r - b.r);
   for (const c of creatures) {
     const kind = canEat(c) ? 'prey' : isDanger(c) ? 'danger' : 'even';
-    drawCell(c, stageOf(c.r), kind);
+    if (c.species) drawSpecies(c, kind);
+    else drawCell(c, stageOf(c.r), kind);
   }
 
   if (state !== 'over' && state !== 'menu') {
