@@ -8,6 +8,7 @@ const RIM = {
   danger: [255, 84, 68],
   even: [190, 204, 200],
 };
+const HALO = { me: 0.3, prey: 0.34, danger: 0.6, even: 0.15 };   // 둘레 빛의 세기
 const NUCLEUS = [176, 170, 205];
 const ORGANELLE = [232, 214, 168];
 const GLASS = [206, 234, 230];     // 모든 생물에 섞는 맑은 물빛
@@ -58,12 +59,23 @@ const STAMP_STYLES = {
     g.fillStyle = body;
     g.fillRect(0, 0, h * 2, h * 2);
   },
-  // 초점이 맞지 않은 먼 물체
-  blur(g, h, color) {
+  // 은은하게 번지는 빛
+  glow(g, h, color) {
     const light = g.createRadialGradient(h, h, 0, h, h, h);
-    light.addColorStop(0, rgba(color, 0.24));
-    light.addColorStop(0.5, rgba(color, 0.2));
-    light.addColorStop(0.74, rgba(color, 0.17));
+    light.addColorStop(0, rgba(color, 0.8));
+    light.addColorStop(0.58, rgba(color, 0.62));
+    light.addColorStop(0.78, rgba(color, 0.2));
+    light.addColorStop(1, rgba(color, 0));
+    g.fillStyle = light;
+    g.fillRect(0, 0, h * 2, h * 2);
+  },
+  // 몸 둘레로만 번지는 빛. 가운데는 비워서 몸이 투명하게 보인다
+  aura(g, h, color) {
+    const light = g.createRadialGradient(h, h, 0, h, h, h);
+    light.addColorStop(0, rgba(color, 0.06));
+    light.addColorStop(0.4, rgba(color, 0.14));
+    light.addColorStop(0.6, rgba(color, 0.62));
+    light.addColorStop(0.78, rgba(color, 0.2));
     light.addColorStop(1, rgba(color, 0));
     g.fillStyle = light;
     g.fillRect(0, 0, h * 2, h * 2);
@@ -164,9 +176,19 @@ function body(path, r, color, kind, { alert = false, seed = 0, grain = 0.5, insi
   ctx.restore();
 
   const line = 1 / scale;
+  ctx.strokeStyle = rgba(RIM[kind], 0.3);
+  ctx.lineWidth = (kind === 'me' ? 6 : 4.5) * line;
+  ctx.stroke(path);
   ctx.strokeStyle = rgba(lighter(RIM[kind], 0.2), 0.95);
   ctx.lineWidth = (kind === 'me' ? 2.6 : kind === 'even' ? 1.2 : 1.8) * line;
   ctx.stroke(path);
+}
+
+function halo(r, kind, sx = 1, sy = 1) {
+  ctx.save();
+  ctx.scale(sx, sy);
+  stamp('aura', RIM[kind], 0, 0, r * 1.6, HALO[kind]);
+  ctx.restore();
 }
 
 // ───────── 세포 안의 구조 ─────────
@@ -253,6 +275,7 @@ function drawCell(c, stage, kind, cells) {
   ctx.translate(c.x, c.y);
   ctx.rotate(c.heading);
   ctx.lineCap = ctx.lineJoin = 'round';
+  halo(r, kind);
   if (stage < 2) drawBacterium(c, r, stage, color, kind, alert);
   else if (stage < 4) drawEukaryote(c, r, stage, color, kind, alert, cells);
   else drawAnimal(c, r, color, kind, alert, cells);
@@ -389,6 +412,7 @@ function bodyWall(r, seed, color, inner) {
 const SPECIES_ART = {
   ecoli(c, r, color, kind) {
     ctx.rotate(c.heading);
+    halo(r, kind, 1.25, 0.75);
     for (const side of [-0.3, 0, 0.3]) flagellum(r, side, 1.9, c.seed + side * 8, color);
     body(outline(rodShape(r, c.seed, 1.25, 0.6), 28), r * 1.15, color, kind, {
       seed: c.seed, grain: 0.7,
@@ -398,6 +422,7 @@ const SPECIES_ART = {
 
   cyano(c, r, color, kind) {
     ctx.rotate(c.heading);
+    halo(r, kind, 1.3, 0.5);
     const bead = (i) => [i * r * 0.36, Math.sin(time * 1.1 + i * 0.8 + c.seed) * r * 0.13];
     // 사슬을 감싼 투명한 점액층
     ctx.beginPath();
@@ -424,6 +449,7 @@ const SPECIES_ART = {
 
   paramecium(c, r, color, kind) {
     ctx.rotate(c.heading);
+    halo(r, kind, 1.3, 0.68);
     // 앞은 둥글고 뒤로 갈수록 뾰족한 짚신 모양
     const shape = (a) => [Math.cos(a) * r * 1.28, Math.sin(a) * r * (0.5 - 0.1 * Math.cos(a)) + Math.sin(Math.cos(a) * 2.4) * r * 0.07];
     // 물결치듯 움직이는 섬모
@@ -461,6 +487,7 @@ const SPECIES_ART = {
   },
 
   volvox(c, r, color, kind) {
+    halo(r, kind);
     const path = new Path2D();
     path.arc(0, 0, r, 0, TAU);
     body(path, r, color, kind, {
@@ -491,6 +518,7 @@ const SPECIES_ART = {
 
   tardigrade(c, r, color, kind) {
     ctx.rotate(c.heading);
+    halo(r, kind, 1.15, 0.95);
     // 발톱이 달린 통통한 다리 여덟 개
     for (let i = 0; i < 4; i++) {
       for (const side of [-1, 1]) {
@@ -563,6 +591,7 @@ const SPECIES_ART = {
       ctx.rotate(c.heading);
       ctx.scale(Math.max(0.35, Math.abs(Math.cos(Math.PI * t))), 1 + 0.2 * lift);
     }
+    halo(r, kind);
     for (let k = 0; k < 9; k++) {
       const point = (q) => [r * 0.99 + (length + r * 0.01) * q, Math.sin(q * 5 - time * 1.8 + k * 1.7) * r * 0.2 * q];
       ctx.save();
@@ -593,6 +622,7 @@ const SPECIES_ART = {
   },
 
   amoeba(c, r, color, kind) {
+    halo(r * 1.05, kind);
     const shape = (a) => {
       const q = r * (0.97 + 0.15 * Math.sin(a * 4 + time * 0.8 + c.seed) + 0.08 * Math.sin(a * 7 - time * 1.1 + c.seed) + 0.04 * Math.sin(a * 11 + time));
       return [Math.cos(a) * q, Math.sin(a) * q];
@@ -726,18 +756,6 @@ function prepareScreen() {
 function drawBackground() {
   prepareScreen();
   ctx.drawImage(water, 0, 0, W, H);
-  // 초점이 맞지 않은 먼 미생물
-  for (let i = 0; i < 16; i++) {
-    const depth = 0.1 + (i % 4) * 0.07, size = 26 + (i * 37) % 70, pad = 240;
-    const x = wrap(i * 311.7 - player.x * scale * depth + time * (i % 3 - 1) * 5, W + pad) - pad / 2;
-    const y = wrap(i * 197.3 - player.y * scale * depth + time * 3, H + pad) - pad / 2;
-    ctx.save();
-    ctx.translate(x, y);
-    ctx.rotate(i * 1.7 + time * 0.03);
-    ctx.scale(1, i % 2 ? 0.5 : 0.9);
-    stamp('blur', i % 3 ? [150, 215, 195] : [215, 205, 150], 0, 0, size, 0.22);
-    ctx.restore();
-  }
   // 물속에 떠다니는 찌꺼기
   for (let i = 0; i < 60; i++) {
     const depth = 0.2 + (i % 5) * 0.13;
@@ -755,14 +773,7 @@ function drawAbilities() {
     ctx.lineWidth = 4 / scale;
     ctx.stroke();
   }
-  if (has('poison')) {
-    disc(p.x, p.y, p.r + POISON_RANGE / scale);
-    ctx.setLineDash([6 / scale, 9 / scale]);
-    ctx.strokeStyle = 'rgba(200,235,110,0.4)';
-    ctx.lineWidth = 1.5 / scale;
-    ctx.stroke();
-    ctx.setLineDash([]);
-  }
+  if (has('poison')) stamp('glow', [186, 226, 84], p.x, p.y, (p.r + POISON_RANGE / scale) * 1.15, 0.13);
   if (has('wall') && p.wallTimer <= 0) {
     // 육각형이 이어진 단단한 벽
     ctx.beginPath();
@@ -801,6 +812,7 @@ function draw() {
 
   for (const f of foods) {
     const r = (5 + Math.sin(time * 3 + f.seed)) / scale;
+    stamp('glow', [240, 226, 130], f.x, f.y, r * 2, 0.3);
     stamp('solid', [246, 232, 140], f.x, f.y, r * 1.1);
     stamp('solid', [255, 246, 190], f.x, f.y, r * 0.7);
     stamp('ball', [240, 226, 130], f.x, f.y, r);
