@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>미생물 진화</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="game"></canvas>
+
+  <div id="hud" hidden>
+    <div class="panel left">
+      <div id="stageName"></div>
+      <div class="bar"><i id="growBar"></i></div>
+      <div id="nextText" class="small"></div>
+      <div id="energyBox">
+        <div class="bar energy"><i id="energyBar"></i></div>
+        <div class="small">가속 (스페이스 / 클릭)</div>
+      </div>
+    </div>
+    <div class="panel right">
+      <div id="sizeText"></div>
+      <div id="eatenText" class="small"></div>
+      <div id="abilityText" class="small"></div>
+    </div>
+  </div>
+
+  <div id="overlay">
+    <div class="card">
+      <h1 id="title"></h1>
+      <p id="message"></p>
+      <p id="detail" class="small"></p>
+      <div id="choices" hidden></div>
+      <button id="button" type="button"></button>
+    </div>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>
