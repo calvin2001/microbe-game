@@ -69,7 +69,7 @@ const canvas = $('game');
 const ctx = canvas.getContext('2d');
 const rand = (a, b) => a + Math.random() * (b - a);
 
-let W = 0, H = 0;
+let W = 0, H = 0, dpr = 1;
 let state = 'menu';      // menu, play, pause, evolve, over
 let time = 0;
 let scale = 1;
@@ -82,15 +82,16 @@ let best = 0;
 try { best = Number(localStorage.getItem('microbe-best')) || 0; } catch { /* 저장을 못 쓰는 환경 */ }
 
 // ───────── 도우미 ─────────
+const screenRatio = () => Math.min(window.devicePixelRatio || 1, 2);
+
 function resize() {
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  dpr = screenRatio();
   W = innerWidth;
   H = innerHeight;
   canvas.width = W * dpr;
   canvas.height = H * dpr;
   canvas.style.width = W + 'px';
   canvas.style.height = H + 'px';
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 }
 
 function stageOf(r) {
@@ -642,6 +643,9 @@ function drawAbilities() {
 }
 
 function draw() {
+  // 창 크기나 배율이 바뀌거나 브라우저가 캔버스를 초기화해도 화면 전체에 그린다
+  if (W !== innerWidth || H !== innerHeight || dpr !== screenRatio()) resize();
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   drawBackground();
   ctx.save();
   ctx.translate(W / 2, H / 2);
