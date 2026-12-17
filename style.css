@@ -63,6 +63,18 @@ button:hover { background: #b6ee95; }
 button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
 button:disabled { opacity: .5; cursor: default; }
 
+#mute {
+  position: fixed;
+  right: 16px;
+  bottom: 14px;
+  padding: 7px 12px;
+  border: 1px solid #4f8a74;
+  background: #0d2a2bcc;
+  color: #cfe3d8;
+  font-size: 13px;
+}
+#mute:hover { background: #1b4d47; }
+
 #choices { display: grid; gap: 8px; }
 #choices button {
   display: grid;

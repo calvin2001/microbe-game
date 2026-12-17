@@ -14,6 +14,7 @@ const SETTINGS = {
   foodCount: 60,         // 영양분 수
   growth: 0.16,          // 생물을 먹었을 때 커지는 정도
   foodGrowth: 0.004,     // 영양분을 먹었을 때 커지는 정도
+  volume: 0.5,           // 효과음 크기 (0~1)
   eatRatio: 1.08,        // 상대보다 이 배수 이상 커야 먹을 수 있음
 };
 
@@ -129,6 +130,91 @@ function formatUm(um) {
   return (um < 10 ? um.toFixed(1) : Math.round(um)) + ' µm';
 }
 
+// ───────── 효과음 ─────────
+// 소리 파일 없이 브라우저가 직접 만들어 낸다
+let audio = null, master = null;
+let muted = false;
+let lastFoodSound = 0, lastWarnSound = 0;
+try { muted = localStorage.getItem('microbe-muted') === '1'; } catch { /* 저장을 못 쓰는 환경 */ }
+
+function setupAudio(context) {
+  audio = context;
+  master = audio.createGain();
+  master.gain.value = muted ? 0 : SETTINGS.volume * 4;
+  const limiter = audio.createDynamicsCompressor();
+  master.connect(limiter).connect(audio.destination);
+}
+
+// 브라우저는 클릭이나 키 입력이 있어야 소리를 허용한다
+function startAudio() {
+  const Context = window.AudioContext || window.webkitAudioContext;
+  if (!audio && Context) setupAudio(new Context());
+  if (audio?.state === 'suspended') audio.resume();
+}
+
+// from에서 to로 높이가 변하는 짧은 소리
+function tone(from, to, length, { type = 'sine', volume = 0.3, delay = 0, pan = 0 } = {}) {
+  if (!audio || muted) return;
+  const start = audio.currentTime + delay;
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  const side = audio.createStereoPanner();
+  osc.type = type;
+  osc.frequency.setValueAtTime(from, start);
+  osc.frequency.exponentialRampToValueAtTime(to, start + length);
+  gain.gain.setValueAtTime(0.0001, start);
+  gain.gain.exponentialRampToValueAtTime(volume, start + 0.012);
+  gain.gain.exponentialRampToValueAtTime(volume * 0.02, start + length);
+  gain.gain.linearRampToValueAtTime(0, start + length + 0.015);
+  side.pan.value = Math.max(-0.8, Math.min(0.8, pan));
+  osc.connect(gain).connect(side).connect(master);
+  osc.start(start);
+  osc.stop(start + length + 0.02);
+}
+
+const sound = {
+  // 큰 먹이일수록 낮은 소리
+  eat(ratio) {
+    const f = 620 - 320 * Math.min(1, ratio);
+    tone(f, f * 2.1, 0.13, { volume: 0.4 });
+    tone(f * 0.5, f * 0.8, 0.16, { volume: 0.2, delay: 0.03 });
+  },
+  food() {
+    if (time - lastFoodSound < 0.07 && time >= lastFoodSound) return;
+    lastFoodSound = time;
+    const f = rand(900, 1150);
+    tone(f, f * 1.3, 0.05, { volume: 0.07 });
+  },
+  dash() { tone(240, 720, 0.2, { type: 'triangle', volume: 0.3 }); },
+  // 천적이 있는 쪽에서 들린다
+  warn(pan) {
+    if (time - lastWarnSound < 0.15 && time >= lastWarnSound) return;
+    lastWarnSound = time;
+    tone(190, 250, 0.11, { type: 'square', volume: 0.13, pan });
+    tone(190, 280, 0.13, { type: 'square', volume: 0.13, pan, delay: 0.13 });
+  },
+  shield() {
+    tone(900, 260, 0.25, { type: 'triangle', volume: 0.4 });
+    tone(1350, 500, 0.18, { volume: 0.2 });
+  },
+  spore() { tone(420, 130, 0.35, { type: 'triangle', volume: 0.35 }); },
+  evolve() {
+    [392, 494, 587, 784].forEach((f, i) => tone(f, f * 1.01, 0.32, { type: 'triangle', volume: 0.28, delay: i * 0.1 }));
+  },
+  choose() { tone(523, 784, 0.14, { type: 'triangle', volume: 0.28 }); },
+  over() {
+    tone(330, 70, 0.7, { type: 'triangle', volume: 0.45 });
+    tone(165, 45, 0.8, { volume: 0.35, delay: 0.08 });
+  },
+};
+
+function setMuted(value) {
+  muted = value;
+  if (master) master.gain.value = muted ? 0 : SETTINGS.volume * 4;
+  $('mute').textContent = muted ? '소리 켜기' : '소리 끄기';
+  try { localStorage.setItem('microbe-muted', muted ? '1' : '0'); } catch { /* 저장을 못 쓰는 환경 */ }
+}
+
 // 0 = 시작, 1 = 마지막 단계 도착, 이후 최대 1.4까지
 function dangerLevel() {
   const last = STAGES.length - 1;
@@ -207,6 +293,7 @@ function spore() {
   player.sporeTimer = SPORE_COOLDOWN;
   player.safe = Math.max(player.safe, SPORE_TIME);
   player.dash = 0;
+  sound.spore();
 }
 
 function steer() {
@@ -231,6 +318,7 @@ function dash() {
   if (state !== 'play' || player.stage < 1 || player.spore > 0 || player.dash > 0 || player.energy < SETTINGS.dashCost) return;
   player.energy -= SETTINGS.dashCost;
   player.dash = SETTINGS.dashTime;
+  sound.dash();
   burst(player.x, player.y, player.r * 0.7, [200, 240, 230], 8);
 }
 
@@ -286,6 +374,7 @@ function update(dt) {
     const d = Math.hypot(f.x - p.x, f.y - p.y);
     if (d < p.r * 1.05) {
       grow(p.targetR ** 2 * SETTINGS.foodGrowth * (has('storage') ? 2 : 1));
+      sound.food();
       foods.splice(i, 1);
     } else if (d > R * 1.4) {
       foods.splice(i, 1);
@@ -316,6 +405,7 @@ function update(dt) {
       if (c.lunge <= 0 && !c.combo && danger && p.safe <= 0 && Math.random() < hard('combo')) {
         c.combo = true;
         c.windup = hard('windup');
+        sound.warn(-ox * scale / (W / 2));
       }
       want = c.heading;
       v = hard('lungeSpeed');
@@ -331,6 +421,7 @@ function update(dt) {
       if (gap < 130 * unit && c.rest <= 0) {
         c.windup = hard('windup') + (has('eyespot') ? 0.3 : 0);
         c.combo = false;
+        sound.warn(-ox * scale / (W / 2));
       }
     } else if (edible && gap < 130 * unit) {
       want = Math.atan2(-oy, -ox);
@@ -354,6 +445,7 @@ function update(dt) {
     if (edible) {
       grow(c.r ** 2 * SETTINGS.growth * (has('enzyme') ? 1.3 : 1));
       eaten++;
+      sound.eat(c.r / p.r);
       burst(c.x, c.y, c.r, STAGES[stageOf(c.r)].color, 10);
       creatures.splice(i, 1);
     } else if (danger && p.safe <= 0) {
@@ -366,6 +458,7 @@ function update(dt) {
           p.cellTimer = 0;
         }
         p.safe = 1.6;
+        sound.shield();
         p.vx = ox / d * 700 * unit;
         p.vy = oy / d * 700 * unit;
         burst(p.x, p.y, p.r, STAGES[3].color, 14);
@@ -413,6 +506,7 @@ function showCard(title, message, detail, label, delay = 0) {
 }
 
 function play() {
+  startAudio();
   if (state === 'menu' || state === 'over') reset();
   state = 'play';
   keys.clear();
@@ -429,6 +523,7 @@ function evolve() {
   const s = STAGES[p.stage];
   burst(p.x, p.y, p.r * 1.5, s.color, 30);
   state = 'evolve';
+  sound.evolve();
   showCard(s.name + '로 진화!', s.text, s.detail, '계속하기', 700);
   showChoices();
 }
@@ -465,10 +560,12 @@ function choose(id) {
   if (state !== 'evolve') return;
   player.abilities.add(id);
   play();
+  sound.choose();
 }
 
 function gameOver(killer) {
   state = 'over';
+  sound.over();
   burst(player.x, player.y, player.r, STAGES[player.stage].color, 24);
   const um = sizeUm(player.r);
   const record = um > best;
@@ -711,6 +808,7 @@ function draw() {
 // ───────── 입력 ─────────
 addEventListener('resize', resize);
 addEventListener('keydown', (e) => {
+  if (e.code === 'KeyM' && !e.repeat) setMuted(!muted);
   if (e.code === 'Escape' || e.code === 'KeyP') {
     if (state === 'play') pause();
     else if (state === 'pause') play();
@@ -745,6 +843,10 @@ canvas.addEventListener('pointerdown', (e) => {
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
 $('button').addEventListener('click', play);
+$('mute').addEventListener('click', () => {
+  setMuted(!muted);
+  $('mute').blur();   // 스페이스바를 눌렀을 때 다시 눌리지 않게 한다
+});
 
 // ───────── 시작 ─────────
 let last = 0;
@@ -763,10 +865,11 @@ function frame(now) {
 
 resize();
 reset();
+setMuted(muted);
 showCard(
   '미생물 진화',
   '작은 생물을 먹고 커져서 진화하세요.\n초록 테두리는 먹이, 가시 돋은 빨간 테두리는 천적이에요.\n천적이 붉게 번쩍이면 곧 덮쳐요. 옆으로 피하세요!',
-  `이동: 마우스 또는 방향키 / WASD · 일시정지: P` + (best ? `\n최고 기록 ${formatUm(best)}` : ''),
+  `이동: 마우스 또는 방향키 / WASD · 일시정지: P · 소리: M` + (best ? `\n최고 기록 ${formatUm(best)}` : ''),
   '시작하기',
 );
 requestAnimationFrame(frame);
