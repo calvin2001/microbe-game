@@ -83,12 +83,13 @@ const SPECIES = {
     stage: 2, chance: 0.28, size: [1.25, 1.8], growth: 1, color: [205, 175, 215], predator: true, max: 3,
   },
   hydra: {
-    name: '히드라', text: '움직이지 않지만, 촉수에 닿으면 느려져요. 가속으로 빠져나오세요',
+    name: '히드라', text: '촉수에 닿으면 느려져요. 가끔 공중제비로 다가오니 조심하세요',
     stage: 3, chance: 0.22, size: [1.2, 1.6], growth: 1.2, color: [235, 150, 105], predator: true, max: 2,
   },
 };
 const SWARM_SIZE = 6;
 const TENTACLE_RANGE = 120;               // 히드라의 촉수가 닿는 거리
+const FLIP_TIME = 0.8, FLIP_SPEED = 210;  // 히드라가 공중제비를 넘는 시간(초)과 속도
 const ARM_TIME = 0.8, ARM_LENGTH = 190;   // 아메바가 팔을 뻗는 시간(초)과 길이
 
 // 진화할 때 무작위로 3개가 나오고 하나를 고른다
@@ -417,7 +418,7 @@ function addCreature(props) {
   const c = {
     vx: 0, vy: 0, heading: rand(0, TAU), wander: rand(0, TAU), seed: rand(0, 100), pace: 1,
     windup: 0, lunge: 0, rest: 0, combo: false,   // 덮치기
-    species: null, arm: 0, armAngle: 0, fresh: 0, swarm: null, armor: false,
+    species: null, arm: 0, armAngle: 0, fresh: 0, swarm: null, armor: false, flip: 0,
     ...props,
   };
   creatures.push(c);
@@ -657,7 +658,22 @@ function update(dt) {
     } else if (c.species === 'hydra') {
       want = c.heading;
       v = 0;
-      if (danger && gap < TENTACLE_RANGE * unit && p.safe <= 0) p.snared = 0.1;
+      if (c.flip > 0) {
+        c.flip = Math.max(0, c.flip - dt);
+        v = FLIP_SPEED;
+      } else if (c.windup > 0) {
+        // 몸을 떨며 준비하다가 넘는다. 내가 더 크면 반대쪽으로 도망간다
+        c.windup -= dt;
+        if (c.windup <= 0) {
+          c.heading = want = edible ? Math.atan2(-oy, -ox) : Math.atan2(oy, ox);
+          c.flip = FLIP_TIME;
+          c.rest = rand(3.5, 5.5);
+        }
+      } else if (c.rest <= 0 && gap < 330 * unit && p.safe <= 0) {
+        c.windup = 0.6 + (has('eyespot') ? 0.3 : 0);
+      }
+      // 넘는 동안에는 촉수로 바닥을 짚고 있어서 잡지 못한다
+      if (danger && c.flip <= 0 && gap < TENTACLE_RANGE * unit && p.safe <= 0) p.snared = 0.1;
     } else if (c.arm > 0) {
       c.arm = Math.max(0, c.arm - dt);
       want = c.armAngle;
@@ -1118,7 +1134,15 @@ function drawSpecies(c, kind) {
   }
 
   if (c.species === 'hydra') {
-    const length = kind === 'danger' ? TENTACLE_RANGE / scale : r * 0.5;
+    const t = c.flip > 0 ? 1 - c.flip / FLIP_TIME : 0;
+    const lift = Math.sin(Math.PI * t);
+    const length = (kind === 'danger' ? TENTACLE_RANGE / scale : r * 0.5) * (1 - 0.75 * lift);
+    if (c.windup > 0) ctx.translate(Math.sin(time * 45) * r * 0.05, 0);
+    if (c.flip > 0) {
+      // 진행 방향으로 몸이 접혔다 펴지며 반 바퀴 넘어간다
+      ctx.rotate(c.heading);
+      ctx.scale(Math.max(0.35, Math.abs(Math.cos(Math.PI * t))), 1 + 0.2 * lift);
+    }
     ctx.strokeStyle = rgba(color, 0.75);
     ctx.lineWidth = r * 0.1;
     for (let k = 0; k < 9; k++) {
@@ -1133,7 +1157,7 @@ function drawSpecies(c, kind) {
       ctx.restore();
     }
     blob(r, c.seed, 1, 1, kind === 'danger');
-    ctx.fillStyle = rgba(color, 0.5);
+    ctx.fillStyle = rgba(color, c.windup > 0 ? 0.85 : 0.5);
     ctx.fill();
     ctx.strokeStyle = OUTLINE[kind];
     ctx.lineWidth = 2.5 * line;
