@@ -8,12 +8,6 @@ const SETTINGS = {
   dashCost: 50,          // 가속 한 번에 쓰는 에너지
   energyRegen: 8,        // 1초마다 차는 에너지 (진핵세포부터 두 배)
   creatureCount: 26,     // 주변 생물 수
-  maxPredators: 7,       // 나보다 큰 생물의 최대 수
-  predatorChance: 0.3,   // 새 생물이 천적일 확률
-  predatorSpeed: 190,    // 천적이 쫓아오는 속도
-  predatorStageUp: 22,   // 내가 진화할 때마다 천적이 빨라지는 정도
-  predatorSight: 320,    // 천적이 나를 알아채는 거리
-  lungeSpeed: 460,       // 천적이 덮치는 속도
   preySpeed: 150,        // 먹이가 도망가는 속도
   hunger: 0.003,         // 1초마다 줄어드는 크기 비율 (0이면 배고픔 없음)
   shieldRegen: 18,       // 보호 세포 하나가 다시 생기는 시간(초)
@@ -21,6 +15,19 @@ const SETTINGS = {
   growth: 0.16,          // 생물을 먹었을 때 커지는 정도
   foodGrowth: 0.004,     // 영양분을 먹었을 때 커지는 정도
   eatRatio: 1.08,        // 상대보다 이 배수 이상 커야 먹을 수 있음
+};
+
+// 천적의 난이도: [처음, 마지막 단계에 도착했을 때]
+// 커질수록 왼쪽 값에서 오른쪽 값으로 서서히 바뀌고, 마지막 단계 이후에도 조금 더 어려워진다
+const DIFFICULTY = {
+  predators: [3, 13],       // 나보다 큰 생물의 최대 수
+  chance: [0.2, 0.5],       // 새 생물이 천적일 확률
+  speed: [160, 280],        // 쫓아오는 속도
+  sight: [240, 420],        // 나를 알아채는 거리
+  lungeSpeed: [400, 640],   // 덮치는 속도
+  windup: [0.6, 0.3],       // 덮치기 전에 번쩍이는 시간(초)
+  rest: [3.5, 1.4],         // 다시 덮치기까지 쉬는 시간(초)
+  combo: [-0.3, 0.6],       // 연달아 한 번 더 덮칠 확률 (0보다 작으면 안 함)
 };
 
 // radius: 이 크기가 되면 진화, um: 화면에 보여줄 크기(마이크로미터)
@@ -122,11 +129,25 @@ function formatUm(um) {
   return (um < 10 ? um.toFixed(1) : Math.round(um)) + ' µm';
 }
 
+// 0 = 시작, 1 = 마지막 단계 도착, 이후 최대 1.4까지
+function dangerLevel() {
+  const last = STAGES.length - 1;
+  const next = STAGES[player.stage + 1];
+  if (!next) return Math.min(1.4, 1 + Math.log(player.r / STAGES[last].radius) * 0.35);
+  const from = STAGES[player.stage].radius;
+  const t = Math.max(0, Math.min(1, (player.r - from) / (next.radius - from)));
+  return (player.stage + t) / last;
+}
+
+function hard(key) {
+  const [from, to] = DIFFICULTY[key];
+  return from + (to - from) * dangerLevel();
+}
+
 // ───────── 생성 ─────────
 function spawnCreature(starting) {
   const predators = creatures.filter((c) => c.r > player.r).length;
-  const predatorLimit = Math.min(SETTINGS.maxPredators + player.stage, 3 + Math.floor(eaten / 2));
-  const big = !starting && predators < predatorLimit && Math.random() < SETTINGS.predatorChance;
+  const big = !starting && predators < Math.round(hard('predators')) && Math.random() < hard('chance');
   const angle = rand(0, TAU);
   const dist = viewRadius() * (starting ? rand(0.3, 1.5) : rand(1.15, 1.7));
   creatures.push({
@@ -138,7 +159,7 @@ function spawnCreature(starting) {
     wander: rand(0, TAU),
     seed: rand(0, 100),
     pace: rand(0.85, 1.1),
-    windup: 0, lunge: 0, rest: rand(0, 2),
+    windup: 0, lunge: 0, rest: rand(0, 2), combo: false,
   });
 }
 
@@ -292,18 +313,25 @@ function update(dt) {
     if (c.lunge > 0) {
       // 덮치는 중에는 방향을 바꾸지 못하므로 옆으로 피할 수 있다
       c.lunge -= dt;
+      if (c.lunge <= 0 && !c.combo && danger && p.safe <= 0 && Math.random() < hard('combo')) {
+        c.combo = true;
+        c.windup = hard('windup');
+      }
       want = c.heading;
-      v = SETTINGS.lungeSpeed + p.stage * SETTINGS.predatorStageUp * 2;
+      v = hard('lungeSpeed');
     } else if (c.windup > 0) {
       c.windup -= dt;
       want = Math.atan2(oy, ox);
       v = 30;
       agility = 8;
-      if (c.windup <= 0) { c.lunge = 0.5; c.rest = rand(2, 3.5); }
-    } else if (danger && gap < SETTINGS.predatorSight * unit && p.safe <= 0) {
+      if (c.windup <= 0) { c.lunge = 0.5; c.rest = hard('rest') * rand(0.8, 1.2); }
+    } else if (danger && gap < hard('sight') * unit && p.safe <= 0) {
       want = Math.atan2(oy, ox);
-      v = SETTINGS.predatorSpeed + p.stage * SETTINGS.predatorStageUp;
-      if (gap < 130 * unit && c.rest <= 0) c.windup = has('eyespot') ? 0.75 : 0.45;
+      v = hard('speed');
+      if (gap < 130 * unit && c.rest <= 0) {
+        c.windup = hard('windup') + (has('eyespot') ? 0.3 : 0);
+        c.combo = false;
+      }
     } else if (edible && gap < 130 * unit) {
       want = Math.atan2(-oy, -ox);
       v = SETTINGS.preySpeed + p.stage * 8;
