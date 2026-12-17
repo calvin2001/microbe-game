@@ -15,6 +15,7 @@ const SETTINGS = {
   growth: 0.16,          // 생물을 먹었을 때 커지는 정도
   foodGrowth: 0.004,     // 영양분을 먹었을 때 커지는 정도
   volume: 0.5,           // 효과음 크기 (0~1)
+  music: 0.5,            // 배경음악 크기 (0~1)
   eatRatio: 1.08,        // 상대보다 이 배수 이상 커야 먹을 수 있음
 };
 
@@ -143,6 +144,7 @@ function setupAudio(context) {
   master.gain.value = muted ? 0 : SETTINGS.volume * 4;
   const limiter = audio.createDynamicsCompressor();
   master.connect(limiter).connect(audio.destination);
+  setupMusic(limiter);
 }
 
 // 브라우저는 클릭이나 키 입력이 있어야 소리를 허용한다
@@ -207,6 +209,136 @@ const sound = {
     tone(165, 45, 0.8, { volume: 0.35, delay: 0.08 });
   },
 };
+
+// ───────── 배경음악 ─────────
+// 진화할수록 악기가 한 겹씩 늘고, 천적이 다가오면 심장 박동이 들린다
+const STEP = 60 / 72 / 2;      // 8분음표 길이(초). 72를 키우면 빨라진다
+const CHORDS = [               // 16걸음마다 바뀌는 화음 (숫자는 음 높이)
+  { bass: 45, notes: [57, 60, 64, 71] },
+  { bass: 41, notes: [53, 57, 60, 64] },
+  { bass: 48, notes: [55, 60, 64, 74] },
+  { bass: 40, notes: [55, 59, 62, 67] },
+];
+const BUBBLES = [69, 72, 74, 76, 79, 81];
+const MELODY = {               // 걸음: [음 높이, 길이(걸음)]
+  0: [76, 4], 6: [74, 2], 8: [72, 6], 16: [69, 4], 22: [72, 2], 24: [76, 6],
+  32: [79, 4], 38: [76, 2], 40: [74, 6], 48: [71, 4], 54: [74, 2], 56: [67, 6],
+};
+let musicBus = null, echo = null, noise = null;
+let musicOff = false;
+let musicStep = 0, nextStepTime = 0, nextBeatTime = 0;
+try { musicOff = localStorage.getItem('microbe-music-off') === '1'; } catch { /* 저장을 못 쓰는 환경 */ }
+
+const pitch = (n) => 440 * 2 ** ((n - 69) / 12);
+
+function setupMusic(output) {
+  musicBus = audio.createGain();
+  musicBus.gain.value = 0;
+  musicBus.connect(output);
+  // 물속처럼 울리는 메아리
+  echo = audio.createDelay(1);
+  echo.delayTime.value = STEP * 1.5;
+  const feedback = audio.createGain();
+  feedback.gain.value = 0.38;
+  echo.connect(feedback).connect(echo);
+  echo.connect(musicBus);
+  noise = audio.createBuffer(1, audio.sampleRate * 0.1, audio.sampleRate);
+  const data = noise.getChannelData(0);
+  for (let i = 0; i < data.length; i++) data[i] = rand(-1, 1);
+  musicStep = 0;
+  nextStepTime = nextBeatTime = 0;
+}
+
+function note(n, start, length, { type = 'sine', volume = 0.1, attack = 0.02, wet = false, bend = 1 } = {}) {
+  const osc = audio.createOscillator();
+  const gain = audio.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(pitch(n), start);
+  if (bend !== 1) osc.frequency.exponentialRampToValueAtTime(pitch(n) * bend, start + length);
+  gain.gain.setValueAtTime(0, start);
+  gain.gain.linearRampToValueAtTime(volume, start + attack);
+  gain.gain.exponentialRampToValueAtTime(volume * 0.02, start + length);
+  gain.gain.linearRampToValueAtTime(0, start + length + 0.03);
+  osc.connect(gain).connect(musicBus);
+  if (wet) gain.connect(echo);
+  osc.start(start);
+  osc.stop(start + length + 0.05);
+}
+
+function tick(start, volume) {
+  const source = audio.createBufferSource();
+  const filter = audio.createBiquadFilter();
+  const gain = audio.createGain();
+  source.buffer = noise;
+  filter.type = 'highpass';
+  filter.frequency.value = 5000;
+  gain.gain.setValueAtTime(volume, start);
+  gain.gain.exponentialRampToValueAtTime(volume * 0.02, start + 0.07);
+  source.connect(filter).connect(gain).connect(musicBus);
+  source.start(start);
+  source.stop(start + 0.08);
+}
+
+// layers: 지금 단계 (0이면 화음만, 4면 전부)
+function playStep(step, start, layers) {
+  const chord = CHORDS[Math.floor(step / 16) % CHORDS.length];
+  const s = step % 16;
+  if (s === 0) {
+    for (const n of chord.notes) note(n, start, STEP * 19, { type: 'triangle', volume: 0.07, attack: 1.6 });
+  }
+  if (Math.random() < (layers >= 1 ? 0.45 : 0.14)) {
+    const n = BUBBLES[Math.floor(Math.random() * BUBBLES.length)];
+    note(n, start, 0.35, { volume: 0.07, wet: true, bend: 1.03 });
+  }
+  if (layers >= 2 && (s === 0 || s === 6 || s === 10)) {
+    note(chord.bass, start, STEP * 3, { type: 'triangle', volume: 0.2 });
+  }
+  if (layers >= 3 && step % 128 >= 64 && MELODY[step % 64]) {
+    const [n, length] = MELODY[step % 64];
+    note(n, start, STEP * length, { type: 'triangle', volume: 0.11, attack: 0.05, wet: true });
+  }
+  if (layers >= 4) {
+    if (s % 8 === 0) note(40, start, 0.2, { volume: 0.3, attack: 0.005, bend: 0.5 });
+    if (s % 2 === 1) tick(start, 0.05);
+  }
+}
+
+// 0 = 천적이 멀리 있음, 1 = 바로 옆
+function threat() {
+  if (state !== 'play') return 0;
+  let gap = Infinity;
+  for (const c of creatures) {
+    if (isDanger(c)) gap = Math.min(gap, Math.hypot(c.x - player.x, c.y - player.y) - c.r - player.r);
+  }
+  return Math.max(0, Math.min(1, 1 - gap * scale / 280));
+}
+
+// 화면을 그릴 때마다 불러서, 조금 뒤에 날 소리를 미리 예약한다
+function updateMusic() {
+  if (!audio || audio.state !== 'running') return;
+  const now = audio.currentTime;
+  const level = muted || musicOff ? 0 : SETTINGS.music * 1.6 * (state === 'play' || state === 'evolve' ? 1 : 0.45);
+  musicBus.gain.setTargetAtTime(level, now, 0.25);
+  if (nextStepTime < now) nextStepTime = now + 0.05;
+  while (nextStepTime < now + 0.25) {
+    playStep(musicStep, nextStepTime, state === 'over' ? 0 : player.stage);
+    musicStep++;
+    nextStepTime += STEP;
+  }
+  const fear = threat();
+  if (fear > 0 && now >= nextBeatTime) {
+    const volume = 0.25 + 0.35 * fear;
+    note(38, now + 0.02, 0.16, { type: 'triangle', volume, attack: 0.006, bend: 0.6 });
+    note(35, now + 0.2, 0.18, { type: 'triangle', volume: volume * 0.75, attack: 0.006, bend: 0.6 });
+    nextBeatTime = now + 1.05 - 0.5 * fear;
+  }
+}
+
+function setMusicOff(value) {
+  musicOff = value;
+  $('music').textContent = musicOff ? '음악 켜기' : '음악 끄기';
+  try { localStorage.setItem('microbe-music-off', musicOff ? '1' : '0'); } catch { /* 저장을 못 쓰는 환경 */ }
+}
 
 function setMuted(value) {
   muted = value;
@@ -809,6 +941,7 @@ function draw() {
 addEventListener('resize', resize);
 addEventListener('keydown', (e) => {
   if (e.code === 'KeyM' && !e.repeat) setMuted(!muted);
+  if (e.code === 'KeyN' && !e.repeat) setMusicOff(!musicOff);
   if (e.code === 'Escape' || e.code === 'KeyP') {
     if (state === 'play') pause();
     else if (state === 'pause') play();
@@ -847,6 +980,10 @@ $('mute').addEventListener('click', () => {
   setMuted(!muted);
   $('mute').blur();   // 스페이스바를 눌렀을 때 다시 눌리지 않게 한다
 });
+$('music').addEventListener('click', () => {
+  setMusicOff(!musicOff);
+  $('music').blur();
+});
 
 // ───────── 시작 ─────────
 let last = 0;
@@ -859,6 +996,7 @@ function frame(now) {
   }
   if (state === 'play') update(dt);
   if (state !== 'menu') updateHud();
+  updateMusic();
   draw();
   requestAnimationFrame(frame);
 }
@@ -866,10 +1004,11 @@ function frame(now) {
 resize();
 reset();
 setMuted(muted);
+setMusicOff(musicOff);
 showCard(
   '미생물 진화',
   '작은 생물을 먹고 커져서 진화하세요.\n초록 테두리는 먹이, 가시 돋은 빨간 테두리는 천적이에요.\n천적이 붉게 번쩍이면 곧 덮쳐요. 옆으로 피하세요!',
-  `이동: 마우스 또는 방향키 / WASD · 일시정지: P · 소리: M` + (best ? `\n최고 기록 ${formatUm(best)}` : ''),
+  `이동: 마우스 또는 방향키 / WASD\n일시정지: P · 소리: M · 음악: N` + (best ? `\n최고 기록 ${formatUm(best)}` : ''),
   '시작하기',
 );
 requestAnimationFrame(frame);
