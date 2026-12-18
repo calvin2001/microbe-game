@@ -82,6 +82,10 @@ const SPECIES = {
     name: '아메바', text: '느리지만 팔을 뻗어 잡아요. 번쩍이면 옆으로 피하세요',
     stage: 2, chance: 0.28, size: [1.25, 1.8], growth: 1, color: [205, 175, 215], predator: true, max: 3,
   },
+  rotifer: {
+    name: '윤충', text: '1장의 보스예요',
+    stage: 99, chance: 0, size: [1, 1], growth: 0, color: [214, 196, 150], predator: true, max: 0,
+  },
   hydra: {
     name: '히드라', text: '촉수에 닿으면 느려져요. 가끔 공중제비로 다가오니 조심하세요',
     stage: 3, chance: 0.22, size: [1.2, 1.6], growth: 1.2, color: [235, 150, 105], predator: true, max: 2,
@@ -115,7 +119,7 @@ let ctx = canvas.getContext('2d');   // draw.js가 생물을 따로 그려 둘 �
 const rand = (a, b) => a + Math.random() * (b - a);
 
 let W = 0, H = 0, dpr = 1;
-let state = 'menu';      // menu, play, pause, evolve, over
+let state = 'menu';      // menu, play, pause, evolve, over, intro(보스 등장), clear(1장 클리어)
 let time = 0;
 let scale = 1;
 let player, creatures, foods, particles, eaten;
@@ -150,7 +154,8 @@ function targetScale() {
   const screen = Math.max(0.65, Math.min(1.3, Math.min(W, H) / 800));
   const last = STAGES[STAGES.length - 1].radius;
   // 마지막 단계부터는 화면 속 내 크기가 더 커지지 않게 한다
-  return 1.7 * Math.pow(14 / Math.min(player.r, last), 0.8) * Math.min(1, last / player.r) * screen;
+  // 보스전에서는 조금 멀리서 본다
+  return 1.7 * Math.pow(14 / Math.min(player.r, last), 0.8) * Math.min(1, last / player.r) * screen * (boss ? 0.72 : 1);
 }
 
 const viewRadius = () => Math.hypot(W, H) / 2 / scale;
@@ -346,6 +351,7 @@ function threat() {
   for (const c of creatures) {
     if (isDanger(c)) gap = Math.min(gap, Math.hypot(c.x - player.x, c.y - player.y) - c.r - player.r);
   }
+  if (boss && !boss.dying) gap = Math.min(gap, Math.hypot(boss.x - player.x, boss.y - player.y) - boss.r - player.r);
   return Math.max(0, Math.min(1, 1 - gap * scale / 280));
 }
 
@@ -353,7 +359,7 @@ function threat() {
 function updateMusic() {
   if (!audio || audio.state !== 'running') return;
   const now = audio.currentTime;
-  const level = muted || musicOff ? 0 : SETTINGS.music * 1.6 * (state === 'play' || state === 'evolve' ? 1 : 0.45);
+  const level = muted || musicOff ? 0 : SETTINGS.music * 1.6 * (state === 'play' || state === 'evolve' || state === 'intro' ? 1 : 0.45);
   musicBus.gain.setTargetAtTime(level, now, 0.25);
   if (nextStepTime < now) nextStepTime = now + 0.05;
   while (nextStepTime < now + 0.25) {
@@ -439,7 +445,8 @@ function scatter(c) {
 
 function spawnCreature(starting) {
   const predators = creatures.filter((c) => c.r > player.r).length;
-  const big = !starting && predators < Math.round(hard('predators')) && Math.random() < hard('chance');
+  // 보스전 중에는 다른 천적이 나오지 않는다
+  const big = !starting && !boss && predators < Math.round(hard('predators')) && Math.random() < hard('chance');
   const species = pickSpecies(big);
   const size = species ? SPECIES[species].size : big ? [1.25, 1.9] : [0.42, 0.85];
   const angle = rand(0, TAU);
@@ -486,6 +493,8 @@ function reset() {
   foods = [];
   particles = [];
   eaten = 0;
+  boss = null;
+  bossDone = false;
   scale = targetScale();
   for (let i = 0; i < SETTINGS.creatureCount; i++) spawnCreature(true);
   for (let i = 0; i < SETTINGS.foodCount; i++) spawnFood(true);
@@ -774,8 +783,10 @@ function update(dt) {
     }
   }
   while (creatures.length < SETTINGS.creatureCount) spawnCreature();
+  if (updateBoss(dt)) return;
 
   if (p.stage + 1 < STAGES.length && p.r >= STAGES[p.stage + 1].radius) evolve();
+  else if (!boss && !bossDone && p.stage === STAGES.length - 1 && p.r >= bossAt()) startBoss(true);
 }
 
 function updateParticles(dt) {
@@ -794,13 +805,16 @@ function turn(from, to, amount) {
 }
 
 // ───────── 화면 전환 ─────────
-function showCard(title, message, detail, label, delay = 0) {
+// second: 두 번째 버튼에 쓸 글자 (없으면 숨김)
+function showCard(title, message, detail, label, delay = 0, second = null) {
   $('title').textContent = title;
   $('message').textContent = message;
   $('detail').textContent = detail;
   const b = $('button');
   b.textContent = label;
   b.hidden = false;
+  $('button2').textContent = second || '';
+  $('button2').hidden = !second;
   $('choices').hidden = true;
   $('overlay').hidden = false;
   // 가속하려고 누른 클릭이 안내 창을 바로 닫지 않게 잠깐 막는다
@@ -812,7 +826,10 @@ function showCard(title, message, detail, label, delay = 0) {
 
 function play() {
   startAudio();
-  if (state === 'menu' || state === 'over') reset();
+  if (state === 'menu' || state === 'over') {
+    reset();
+    if (SKIP_TO_BOSS) return skipToBoss();
+  }
   state = 'play';
   keys.clear();
   $('overlay').hidden = true;
@@ -882,7 +899,7 @@ function gameOver(killer) {
     '잡아먹혔어요',
     `${speciesName(killer)}에게 먹혔어요.\n크기 ${formatUm(um)} · 먹은 생물 ${eaten}마리`,
     record ? '최고 기록이에요!' : `최고 기록 ${formatUm(best)}`,
-    '다시 하기', 700,
+    checkpoint ? '보스전 다시 하기' : '다시 하기', 700, checkpoint ? '처음부터' : null,
   );
 }
 
@@ -909,9 +926,14 @@ function updateHud() {
   const p = player, next = STAGES[p.stage + 1];
   $('stageName').textContent = STAGES[p.stage].name;
   const from = STAGES[p.stage].radius;
-  const t = next ? (p.r - from) / (next.radius - from) : 1;
+  const goal = next ? next.radius : !boss && !bossDone ? bossAt() : 0;
+  const t = goal ? (p.r - from) / (goal - from) : 1;
   $('growBar').style.width = Math.max(0, Math.min(1, t)) * 100 + '%';
-  $('nextText').textContent = next ? `다음: ${next.name}` : '마지막 단계 · 계속 커져 보세요';
+  $('nextText').textContent = next ? `다음: ${next.name}`
+    : boss ? '보스전! 윤충을 물리치세요'
+    : bossDone ? '1장 클리어 · 계속 커져 보세요' : '다음: 보스 윤충';
+  $('bossBox').hidden = !boss || boss.dying > 0;
+  if (boss) $('bossBar').style.width = boss.hp / boss.maxHp * 100 + '%';
   $('energyBox').hidden = p.stage < 1;
   $('energyBar').style.width = p.energy + '%';
   $('abilityText').textContent = [...p.abilities].map((id) => {
@@ -960,7 +982,12 @@ canvas.addEventListener('pointerdown', (e) => {
   else dash();
 });
 canvas.addEventListener('contextmenu', (e) => e.preventDefault());
-$('button').addEventListener('click', play);
+$('button').addEventListener('click', () => (state === 'over' && checkpoint ? retryBoss() : play()));
+$('button2').addEventListener('click', () => {
+  checkpoint = null;
+  state = 'menu';
+  play();
+});
 $('mute').addEventListener('click', () => {
   setMuted(!muted);
   $('mute').blur();   // 스페이스바를 눌렀을 때 다시 눌리지 않게 한다
@@ -993,7 +1020,7 @@ setMusicOff(musicOff);
 showCard(
   '미생물 진화',
   '작은 생물을 먹고 커져서 진화하세요.\n초록 테두리는 먹이, 가시 돋은 빨간 테두리는 천적이에요.\n천적이 붉게 번쩍이면 곧 덮쳐요. 옆으로 피하세요!',
-  `이동: 마우스 또는 방향키 / WASD\n일시정지: P · 소리: M · 음악: N` + (best ? `\n최고 기록 ${formatUm(best)}` : ''),
-  '시작하기',
+  `이동: 마우스 또는 방향키 / WASD\n일시정지: P · 소리: M · 음악: N` + (best ? `\n최고 기록 ${formatUm(best)}` : '') + (cleared ? ' · 1장 클리어 ✓' : ''),
+  SKIP_TO_BOSS ? '보스전 바로 하기' : '시작하기',
 );
 requestAnimationFrame(frame);

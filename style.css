@@ -30,6 +30,19 @@ canvas { display: block; touch-action: none; }
 #energyBox { margin-top: 12px; }
 .energy i { background: #ffc857; }
 
+#bossBox {
+  position: absolute;
+  top: 14px;
+  left: 50%;
+  width: min(320px, 34vw);
+  transform: translateX(-50%);
+  text-align: center;
+  text-shadow: 0 1px 4px #000;
+}
+#bossName { font-size: 17px; font-weight: 700; color: #ffb4a8; }
+.bar.boss { height: 12px; border: 1px solid #ff6b5e66; }
+.boss i { background: #ff6b5e; transition: width .2s; }
+
 #notice {
   position: absolute;
   bottom: 64px;
@@ -78,6 +91,13 @@ button {
 button:hover { background: #b6ee95; }
 button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
 button:disabled { opacity: .5; cursor: default; }
+button.second {
+  margin-left: 8px;
+  border: 1px solid #4f8a74;
+  background: transparent;
+  color: #cfe3d8;
+}
+button.second:hover { background: #1b4d47; }
 
 #soundButtons { position: fixed; right: 16px; bottom: 14px; display: flex; gap: 8px; }
 #soundButtons button {

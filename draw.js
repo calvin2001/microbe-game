@@ -730,6 +730,179 @@ function drawCreature(c, kind) {
   ctx.restore();
 }
 
+// ───────── 보스: 윤충 ─────────
+// 털이 줄지어 차례로 움직여서 바퀴가 도는 것처럼 보인다
+function corona(x, y, R, spin, color, fast) {
+  stamp('ball', mix(color, GLASS, 0.5), x, y, R);
+  ctx.beginPath();
+  for (let i = 0; i < 28; i++) {
+    const a = i / 28 * TAU, wave = Math.sin(i * 1.4 - spin * 3);
+    const q = R * (1.28 + 0.14 * wave), lean = 0.25 * wave;
+    ctx.moveTo(x + Math.cos(a) * R * 0.98, y + Math.sin(a) * R * 0.98);
+    ctx.lineTo(x + Math.cos(a + lean) * q, y + Math.sin(a + lean) * q);
+  }
+  ctx.strokeStyle = rgba(lighter(color, 0.5), 0.75);
+  ctx.lineWidth = Math.max(1 / scale, R * 0.035);
+  ctx.stroke();
+  if (fast) {
+    // 빠르게 돌 때 흐릿하게 남는 자국
+    ctx.beginPath();
+    ctx.arc(x, y, R * 1.25, spin, spin + 2.2);
+    ctx.moveTo(x + Math.cos(spin + Math.PI) * R * 1.25, y + Math.sin(spin + Math.PI) * R * 1.25);
+    ctx.arc(x, y, R * 1.25, spin + Math.PI, spin + Math.PI + 2.2);
+    ctx.strokeStyle = rgba(lighter(color, 0.6), 0.35);
+    ctx.lineWidth = R * 0.12;
+    ctx.stroke();
+  }
+}
+
+// 소용돌이가 닿는 범위와 빨려 드는 물살. 몸을 기준으로 앞쪽(+x)에 그린다
+function vortex(b, r) {
+  const range = BOSS.suckRange / scale + r * 0.4, mouth = r * 1.1;
+  const ready = b.mode === 'windup' ? 1 - b.timer / bossTime(b, 'windup') : 1;
+  ctx.beginPath();
+  ctx.moveTo(mouth, 0);
+  ctx.arc(mouth, 0, range, -BOSS.cone, BOSS.cone);
+  ctx.closePath();
+  ctx.fillStyle = `rgba(200,240,255,${0.04 + 0.08 * ready})`;
+  ctx.fill();
+  ctx.strokeStyle = `rgba(220,248,255,${0.12 + 0.25 * ready})`;
+  ctx.lineWidth = 1.5 / scale;
+  ctx.setLineDash([8 / scale, 8 / scale]);
+  ctx.stroke();
+  ctx.setLineDash([]);
+  if (b.mode !== 'suck') return;
+  ctx.beginPath();
+  for (let i = 0; i < 26; i++) {
+    const t = (time * 0.9 + i * 0.618) % 1, side = ((i * 0.37) % 1) * 2 - 1;
+    const point = (q) => {
+      const a = side * BOSS.cone * 0.9 * (1 - q * 0.7) + (1 - q) * 0.5 * Math.sign(side);
+      const dist = (range - r * 0.2) * (1 - q) + r * 0.2;
+      return [mouth + Math.cos(a) * dist, Math.sin(a) * dist];
+    };
+    ctx.moveTo(...point(t));
+    ctx.lineTo(...point(Math.min(1, t + 0.12)));
+  }
+  ctx.strokeStyle = 'rgba(225,250,255,0.5)';
+  ctx.lineWidth = 2 / scale;
+  ctx.stroke();
+}
+
+function drawBoss(b) {
+  const r = b.r, color = SPECIES.rotifer.color;
+  const tired = b.mode === 'rest' && !b.dying;
+  const kind = tired ? 'prey' : 'danger';
+  ctx.save();
+  ctx.translate(b.x, b.y);
+  if (b.dying > 0) {
+    ctx.globalAlpha = Math.max(0, b.dying / BOSS_DYING);
+    ctx.scale(0.6 + 0.4 * b.dying / BOSS_DYING, 0.6 + 0.4 * b.dying / BOSS_DYING);
+  }
+  ctx.rotate(b.heading);
+  ctx.lineCap = ctx.lineJoin = 'round';
+  if (b.mode === 'windup' || b.mode === 'suck') vortex(b, r);
+  halo(r, kind, 1.6, 0.85);
+
+  // 마디가 있는 꼬리와 두 발가락
+  // 꼬리를 휘두를 때는 한쪽으로 들었다가 반대쪽으로 크게 친다
+  const swing = 1 - b.timer / bossTime(b, b.mode === 'whip' ? 'whip' : 'whipReady');
+  const sway = b.mode === 'whipReady' ? -1.6 * swing : b.mode === 'whip' ? -1.6 + 3.2 * swing : Math.sin(time * 1.6 + b.seed);
+  const bend = b.mode === 'whip' || b.mode === 'whipReady' ? sway * 0.6 : 0;   // 꼬리 전체를 크게 돌린다
+  const foot = (t) => {
+    const x = -r * t * 1.05, y = r * (Math.sin(t * 2.5 + time * 2) * 0.1 * t + sway * 0.3 * t * t);
+    return [-r * 0.75 + x * Math.cos(bend) - y * Math.sin(bend), x * Math.sin(bend) + y * Math.cos(bend)];
+  };
+  clearLimb(foot, r * 0.55, r * 0.16, color, 14);
+  ctx.beginPath();
+  for (let i = 1; i <= 4; i++) {
+    const [x, y] = foot(i / 5), w = r * (0.55 - (0.39 * i) / 5) / 2;
+    ctx.moveTo(x, y - w);
+    ctx.lineTo(x, y + w);
+  }
+  ctx.strokeStyle = rgba(lighter(color, 0.5), 0.35);
+  ctx.lineWidth = 1 / scale;
+  ctx.stroke();
+  const [tx, ty] = foot(1);
+  for (const side of [-1, 1]) {
+    ctx.save();
+    ctx.translate(tx, ty);
+    tapered((t) => [-r * 0.28 * t, side * r * 0.1 * t], r * 0.09, r * 0.02, 5);
+    ctx.fillStyle = rgba(mix(color, GLASS, 0.5), 0.3);
+    ctx.fill();
+    ctx.strokeStyle = rgba(mix(color, GLASS, 0.5), 0.6);
+    ctx.lineWidth = 1 / scale;
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const shape = (a) => {
+    const c = Math.cos(a), w = r * 0.62 * (1 - 0.22 * Math.max(0, c) ** 3);
+    return [c * r * 0.95 - r * 0.1, Math.sin(a) * w * (1 + 0.03 * Math.sin(a * 3 + time * 2))];
+  };
+  body(outline(shape, 48), r, color, kind, {
+    alert: b.mode === 'windup' || b.mode === 'aim' || b.mode === 'whipReady' || b.mode === 'charge', seed: b.seed, grain: 0.4,
+    inside() {
+      // 몸통의 마디
+      ctx.strokeStyle = rgba(lighter(color, 0.6), 0.18);
+      ctx.lineWidth = r * 0.02;
+      for (const x of [-0.75, -0.45, 0.3]) {
+        ctx.beginPath();
+        ctx.ellipse(x * r, 0, r * 0.08, r * 0.6, 0, 0, TAU);
+        ctx.stroke();
+      }
+      // 위와 장, 그 안을 도는 먹이 알갱이
+      stamp('solid', [206, 196, 130], -r * 0.22, 0, r * 0.42, 0.45);
+      stamp('ball', [226, 214, 160], -r * 0.22, 0, r * 0.42);
+      for (let i = 0; i < 5; i++) {
+        const a = time * 0.8 + i * 1.3;
+        stamp('solid', [176, 196, 112], -r * 0.22 + Math.cos(a) * r * 0.24, Math.sin(a) * r * 0.2, r * 0.06);
+      }
+      // 알
+      stamp('ball', [235, 225, 190], -r * 0.7, r * 0.25, r * 0.15);
+      // 씹는 턱. 빨아들일 때는 빠르게 움직인다
+      const chew = Math.sin(time * (b.mode === 'suck' ? 18 : 5)) * 0.25;
+      for (const side of [-1, 1]) {
+        ctx.save();
+        ctx.translate(r * 0.42, 0);
+        ctx.rotate(side * (0.4 + chew));
+        ctx.beginPath();
+        ctx.moveTo(0, 0);
+        ctx.quadraticCurveTo(r * 0.12, side * r * 0.1, r * 0.22, side * r * 0.02);
+        ctx.quadraticCurveTo(r * 0.12, side * r * 0.03, 0, 0);
+        ctx.fillStyle = 'rgba(240,230,200,0.7)';
+        ctx.fill();
+        ctx.restore();
+      }
+      if (b.hurt > 0) stamp('solid', [255, 255, 255], 0, 0, r * 1.2, b.hurt * 2);
+    },
+  });
+  // 머리의 바퀴 두 개. 지치면 오므린다
+  const fast = b.mode === 'suck' || (b.mode === 'windup' && b.timer < bossTime(b, 'windup') * 0.5);
+  for (const side of [-1, 1]) corona(r * (0.62 + 0.36 * b.open), side * r * 0.3 * b.open, r * 0.3 * b.open, b.spin * side, color, fast);
+
+  ctx.restore();
+}
+
+// 보스가 화면 밖에 있으면 가장자리에 방향을 표시한다
+function drawBossPointer(b) {
+  const x = W / 2 + (b.x - player.x) * scale, y = H / 2 + (b.y - player.y) * scale;
+  const margin = 40;
+  if (x > -b.r * scale && x < W + b.r * scale && y > -b.r * scale && y < H + b.r * scale) return;
+  const a = Math.atan2(y - H / 2, x - W / 2);
+  const reach = Math.min((W / 2 - margin) / Math.abs(Math.cos(a) || 1e-6), (H / 2 - margin) / Math.abs(Math.sin(a) || 1e-6));
+  ctx.save();
+  ctx.translate(W / 2 + Math.cos(a) * reach, H / 2 + Math.sin(a) * reach);
+  ctx.rotate(a);
+  ctx.beginPath();
+  ctx.moveTo(16, 0);
+  ctx.lineTo(-8, -11);
+  ctx.lineTo(-8, 11);
+  ctx.closePath();
+  ctx.fillStyle = `rgba(255,107,94,${0.65 + 0.3 * Math.sin(time * 6)})`;
+  ctx.fill();
+  ctx.restore();
+}
+
 // ───────── 배경과 능력 표시 ─────────
 const wrap = (v, size) => ((v % size) + size) % size;
 
@@ -827,6 +1000,7 @@ function draw() {
     const kind = canEat(c) ? 'prey' : isDanger(c) ? 'danger' : 'even';
     drawCreature(c, kind);
   }
+  if (boss) drawBoss(boss);
 
   if (state !== 'over' && state !== 'menu') {
     ctx.globalAlpha = player.safe > 0 ? 0.65 + 0.3 * Math.sin(time * 14) : 1;
@@ -838,4 +1012,5 @@ function draw() {
   for (const q of particles) stamp('ball', q.color, q.x, q.y, q.r * q.life * 1.3, Math.max(0, q.life));
   ctx.restore();
   ctx.drawImage(lens, 0, 0, W, H);
+  if (boss && !boss.dying && state !== 'over') drawBossPointer(boss);
 }
